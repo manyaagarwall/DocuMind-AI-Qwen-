@@ -1189,7 +1189,7 @@ html, body, .stApp, [data-testid="stAppViewContainer"], [data-testid="stMain"] {
 #  BACKEND — OLLAMA + RAG
 # ═══════════════════════════════════════════════════════════════════════════════
 OLLAMA_URL             = (os.getenv("OLLAMA_URL") or "http://localhost:11434").rstrip("/")
-OLLAMA_GENERATION_MODEL = os.getenv("OLLAMA_GENERATION_MODEL", "llama3.2:1b")
+OLLAMA_GENERATION_MODEL = os.getenv("OLLAMA_GENERATION_MODEL", "qwen2.5:0.5b")
 OLLAMA_EMBEDDING_MODEL = os.getenv("OLLAMA_EMBEDDING_MODEL", "nomic-embed-text")
 OLLAMA_GENERATE        = f"{OLLAMA_URL}/api/generate"
 OLLAMA_TIMEOUT         = int(os.getenv("OLLAMA_TIMEOUT_SECONDS", "15"))
