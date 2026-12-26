@@ -10,3 +10,5 @@ langchain-community
 pypdf
 google-genai
 langchain-text-splitters
+openpyxl
+requests
