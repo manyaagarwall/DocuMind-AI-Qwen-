@@ -6,7 +6,7 @@ WORKDIR /app
 
 # Install system dependencies
 RUN apt-get update && \
-    apt-get install -y tesseract-ocr poppler-utils libgl1-mesa-glx && \
+    apt-get install -y tesseract-ocr poppler-utils libgl1 && \
     apt-get clean && rm -rf /var/lib/apt/lists/*
 
 # Copy and install Python dependencies
