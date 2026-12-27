@@ -1384,33 +1384,28 @@ def run_rag(query, docs):
         return str(e), []
 
     is_summary = any(
-    word in query.lower()
-    for word in ["summarize", "summary", "overview", "key points"]
-)
+        word in query.lower()
+        for word in ["summarize", "summary", "overview", "key points"]
+    )
 
-if is_summary:
-    retrieved = indexed.get("texts", [])
-else:
-    try:
-        qemb = compute_embeddings([query])[0]
-    except RuntimeError as e:
-        return str(e), []
-
-    retrieved = search_qdrant(indexed["collection_name"], qemb)
-
-    if not retrieved:
+    if is_summary:
         retrieved = indexed.get("texts", [])
+    else:
+        try:
+            qemb = compute_embeddings([query])[0]
+        except RuntimeError as e:
+            return str(e), []
 
-context = "\n".join(
-    str(item) for item in retrieved if item
-)
+        retrieved = search_qdrant(indexed["collection_name"], qemb)
 
-# Limit context size to avoid excessively large Gemini requests
-context = context[:30000]
+        if not retrieved:
+            retrieved = indexed.get("texts", [])
 
     context = "\n".join(
         str(item) for item in retrieved if item
     )
+
+    context = context[:30000]
 
     if not context.strip():
         return (
@@ -1420,22 +1415,22 @@ context = context[:30000]
         ), []
 
     prompt = (
-    "You are DocuMind AI, an accurate document analysis assistant. "
-    "Answer using only the supplied document context. "
-    "If the user asks to summarize the document, provide an actual summary "
-    "covering its main topic, key points, important details, findings, "
-    "and conclusion. Do not merely introduce the summary. "
-    "If the user asks a specific question, answer it directly. "
-    "For questions about skills, technologies, tools, experience, "
-    "education, projects, or qualifications, list every relevant item "
-    "explicitly mentioned in the context. "
-    "Use clear headings and bullet points where appropriate. "
-    "Never invent facts or repeat generic introductory sentences. "
-    "If the context is insufficient, clearly say so.\n\n"
-    f"Document context:\n{context}\n\n"
-    f"Question: {query}\n\n"
-    "Answer:"
-)
+        "You are DocuMind AI, an accurate document analysis assistant. "
+        "Answer using only the supplied document context. "
+        "If the user asks to summarize the document, provide an actual summary "
+        "covering its main topic, key points, important details, findings, "
+        "and conclusion. Do not merely introduce the summary. "
+        "If the user asks a specific question, answer it directly. "
+        "For questions about skills, technologies, tools, experience, "
+        "education, projects, or qualifications, list every relevant item "
+        "explicitly mentioned in the context. "
+        "Use clear headings and bullet points where appropriate. "
+        "Never invent facts or repeat generic introductory sentences. "
+        "If the context is insufficient, clearly say so.\n\n"
+        f"Document context:\n{context}\n\n"
+        f"Question: {query}\n\n"
+        "Answer:"
+    )
 
     try:
         response = client.models.generate_content(
@@ -1455,6 +1450,7 @@ context = context[:30000]
     st.session_state.rag_query_cache[cache_key] = (result, retrieved)
 
     return result, retrieved
+
 
 
 # ── Helpers ────────────────────────────────────────────────────────────────────
