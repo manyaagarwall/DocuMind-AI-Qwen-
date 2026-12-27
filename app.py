@@ -1188,12 +1188,18 @@ html, body, .stApp, [data-testid="stAppViewContainer"], [data-testid="stMain"] {
 # ═══════════════════════════════════════════════════════════════════════════════
 #  BACKEND — OLLAMA + RAG
 # ═══════════════════════════════════════════════════════════════════════════════
-OLLAMA_URL             = (os.getenv("OLLAMA_URL") or "http://localhost:11434").rstrip("/")
-OLLAMA_GENERATION_MODEL = os.getenv("OLLAMA_GENERATION_MODEL", "qwen2.5:0.5b")
-OLLAMA_EMBEDDING_MODEL = os.getenv("OLLAMA_EMBEDDING_MODEL", "nomic-embed-text")
-OLLAMA_GENERATE        = f"{OLLAMA_URL}/api/generate"
-OLLAMA_TIMEOUT         = int(os.getenv("OLLAMA_TIMEOUT_SECONDS", "15"))
+from google import genai
 
+GEMINI_API_KEY = st.secrets.get("GEMINI_API_KEY", os.getenv("GEMINI_API_KEY", ""))
+
+if not GEMINI_API_KEY:
+    st.error("Gemini API key is missing. Please configure it in Streamlit Secrets.")
+    st.stop()
+
+client = genai.Client(api_key=GEMINI_API_KEY)
+
+GEMINI_GENERATION_MODEL = "gemini-2.5-flash"
+GEMINI_EMBEDDING_MODEL = "gemini-embedding-001"
 local_vectors   = {}
 embedding_cache = {}
 
@@ -1221,55 +1227,40 @@ def ollama_request(url, payload, timeout=None, retries=2):
     error.status_code = getattr(getattr(last, "response", None), "status_code", None)
     raise error from last
 
+
 def compute_embeddings(texts):
     cleaned = [(text or "").strip() for text in texts]
-    pending = list(dict.fromkeys(text for text in cleaned if text and text not in embedding_cache))
+    pending = list(dict.fromkeys(
+        text for text in cleaned
+        if text and text not in embedding_cache
+    ))
+
     if pending:
         try:
-            result = ollama_request(
-                f"{OLLAMA_URL}/api/embed",
-                {"model": OLLAMA_EMBEDDING_MODEL, "input": pending},
-                timeout=max(OLLAMA_TIMEOUT, 30),
-                retries=0,
-            )
-            vectors = result.get("embeddings")
-            if not vectors or len(vectors) != len(pending):
-                raise RuntimeError("Ollama returned an incomplete embedding response.")
-        except RuntimeError as exc:
-            if getattr(exc, "status_code", None) != 404:
-                raise RuntimeError(
-                    f"Could not create embeddings with '{OLLAMA_EMBEDDING_MODEL}'. "
-                    "Install the embedding model with: ollama pull nomic-embed-text. "
-                    f"Details: {exc}"
-                ) from exc
-            vectors = []
-            try:
-                for text in pending:
-                    result = ollama_request(
-                        f"{OLLAMA_URL}/api/embeddings",
-                        {"model": OLLAMA_EMBEDDING_MODEL, "prompt": text},
-                        timeout=max(OLLAMA_TIMEOUT, 30),
-                        retries=0,
-                    )
-                    vector = result.get("embedding")
-                    if not vector:
-                        raise RuntimeError("Ollama returned an empty embedding.")
-                    vectors.append(vector)
-            except RuntimeError as legacy_exc:
-                if getattr(legacy_exc, "status_code", None) == 404:
-                    detail = (
-                        "This Ollama server returned 404 for both embedding API routes. "
-                        "Update/restart Ollama and install the model with: "
-                        "ollama pull nomic-embed-text."
-                    )
-                else:
-                    detail = f"Install the model with: ollama pull nomic-embed-text. Details: {legacy_exc}"
-                raise RuntimeError(
-                    f"Could not create embeddings with '{OLLAMA_EMBEDDING_MODEL}'. "
-                    f"{detail}"
-                ) from legacy_exc
-        embedding_cache.update(zip(pending, vectors))
+            for start in range(0, len(pending), 50):
+                batch = pending[start:start + 50]
+
+                response = client.models.embed_content(
+                    model=GEMINI_EMBEDDING_MODEL,
+                    contents=batch,
+                )
+
+                vectors = [
+                    item.values for item in response.embeddings
+                ]
+
+                if len(vectors) != len(batch):
+                    raise RuntimeError("Incomplete embedding response.")
+
+                embedding_cache.update(zip(batch, vectors))
+
+        except Exception as exc:
+            raise RuntimeError(
+                f"Gemini embedding failed: {exc}"
+            ) from exc
+
     return [embedding_cache[text] for text in cleaned if text]
+
 
 def ollama_cli_run(model, prompt, timeout=30):
     try:
@@ -1323,9 +1314,10 @@ def search_qdrant(name, q_vector):
     return [lv["texts"][i] for i in np.argsort(-(vn@qn))[:5]]
 
 def get_doc_cache_key(docs):
-    content = f"{OLLAMA_EMBEDDING_MODEL}\n" + "\n".join(d.page_content or "" for d in docs)
-    return sha1(content.encode("utf-8","ignore")).hexdigest()
-
+    content = f"{GEMINI_EMBEDDING_MODEL}\n" + "\n".join(
+        d.page_content or "" for d in docs
+    )
+    return sha1(content.encode("utf-8", "ignore")).hexdigest()
 def get_or_index_document(docs):
     st.session_state.setdefault("doc_index_cache",{})
     key=get_doc_cache_key(docs)
@@ -1348,19 +1340,27 @@ def get_or_index_document(docs):
     st.session_state.doc_index_cache[key]={"texts":texts,"embeddings":embs,"collection_name":collection_name}
     return st.session_state.doc_index_cache[key]
 
+
 def run_rag(query, docs):
-    st.session_state.setdefault("rag_query_cache",{})
-    key=get_doc_cache_key(docs)
-    collection_name=f"query_{key}"
-    cache_key=(collection_name,query,OLLAMA_GENERATION_MODEL)
-    hit=st.session_state.rag_query_cache.get(cache_key)
-    if hit: return hit[0],hit[1]
-    try: indexed=get_or_index_document(docs)
-    except RuntimeError as e: return str(e),[]
+    st.session_state.setdefault("rag_query_cache", {})
+
+    key = get_doc_cache_key(docs)
+    collection_name = f"query_{key}"
+    cache_key = (collection_name, query, GEMINI_GENERATION_MODEL)
+
+    hit = st.session_state.rag_query_cache.get(cache_key)
+    if hit:
+        return hit[0], hit[1]
+
     try:
-        qemb=compute_embeddings([query])[0]
+        indexed = get_or_index_document(docs)
     except RuntimeError as e:
-        return str(e),[]
+        return str(e), []
+
+    try:
+        qemb = compute_embeddings([query])[0]
+    except RuntimeError as e:
+        return str(e), []
 
     retrieved = search_qdrant(indexed["collection_name"], qemb)
 
@@ -1378,7 +1378,8 @@ def run_rag(query, docs):
             "Please check that the document was indexed successfully "
             "or try a more specific question."
         ), []
-    prompt=(
+
+    prompt = (
         "You are DocuMind AI, a helpful document assistant. "
         "Answer the user's question using the supplied document context. "
         "Be accurate, clear, and concise. "
@@ -1392,26 +1393,26 @@ def run_rag(query, docs):
         f"Question: {query}\n\n"
         "Answer:"
     )
+
     try:
-        resp=ollama_request(
-            OLLAMA_GENERATE,
-            {
-                "model": OLLAMA_GENERATION_MODEL,
-                "prompt": prompt,
-                "stream": False,
-                "keep_alive": "10m",
-                "options": {"temperature": 0.2, "num_predict": 160, "num_ctx": 2048},
-            },
-            timeout=60,
+        response = client.models.generate_content(
+            model=GEMINI_GENERATION_MODEL,
+            contents=prompt,
+            config={
+                "temperature": 0.2,
+                "max_output_tokens": 160
+            }
         )
-        result=resp.get("response",resp.get("text","No response"))
-    except RuntimeError as e:
-        try:
-            result=ollama_cli_run(OLLAMA_GENERATION_MODEL,prompt,timeout=60)
-        except RuntimeError as e2:
-            return f"Ollama unavailable:\n{e}\n{e2}",[]
-    st.session_state.rag_query_cache[cache_key]=(result,retrieved)
-    return result,retrieved
+
+        result = response.text or "Gemini returned an empty response."
+
+    except Exception as e:
+        return f"Gemini response failed: {e}", []
+
+    st.session_state.rag_query_cache[cache_key] = (result, retrieved)
+
+    return result, retrieved
+
 
 # ── Helpers ────────────────────────────────────────────────────────────────────
 ACCEPTED = ["pdf","txt","docx","xlsx","png","jpg","jpeg"]
@@ -1431,9 +1432,8 @@ def hsize(path):
         return f"{b:.1f} GB"
     except Exception: return ""
 
-def check_ollama():
-    try: return requests.get(f"{OLLAMA_URL}/api/tags",timeout=2).status_code==200
-    except Exception: return False
+def check_gemini():
+    return bool(GEMINI_API_KEY)
 
 def process_upload(file):
     ext=file.name.rsplit(".",1)[-1].lower()
@@ -1459,7 +1459,7 @@ for k,v in {"files":[],"chat_history":[],"query_results":{},
             "doc_upload_generation":0}.items():
     if k not in st.session_state: st.session_state[k]=v
 
-ollama_online = check_ollama()
+gemini_online = check_gemini()
 qdrant_online = _qdrant_up()
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -1550,21 +1550,25 @@ with st.sidebar:
             unsafe_allow_html=True,
         )
 
+   
     # Status
     st.markdown('<div class="sb-hr"></div>', unsafe_allow_html=True)
-    o_cls = "s-green" if ollama_online else "s-red"
+
+    g_cls = "s-green" if gemini_online else "s-red"
     q_cls = "s-green" if qdrant_online else "s-amber"
-    o_lbl = "Connected" if ollama_online else "Unavailable"
+    g_lbl = "Connected" if gemini_online else "Unavailable"
     q_lbl = "Connected" if qdrant_online else "Local in-memory fallback"
-    ollama_model = OLLAMA_GENERATION_MODEL
+    gemini_model = GEMINI_GENERATION_MODEL
+
     st.markdown(f"""
     <div class="sb-stat">
-      <div class="sb-stat-row"><span class="sdot {o_cls}"></span><span>Ollama</span>
-        <span class="sb-status-label">{o_lbl}</span></div>
-      <div class="sb-model">Configured model · {ollama_model}</div>
+      <div class="sb-stat-row"><span class="sdot {g_cls}"></span><span>Gemini</span>
+        <span class="sb-status-label">{g_lbl}</span></div>
+      <div class="sb-model">Configured model · {gemini_model}</div>
       <div class="sb-stat-row sb-vector-row"><span class="sdot {q_cls}"></span><span>Qdrant</span>
         <span class="sb-status-label">{q_lbl}</span></div>
     </div>""", unsafe_allow_html=True)
+
     st.markdown("""
     <div class="sb-profile">
       <div class="sb-avatar" aria-hidden="true">DM</div>
@@ -1846,23 +1850,22 @@ elif view == "settings":
     </div>""", unsafe_allow_html=True)
     st.markdown('<div style="padding:6px 26px 0;">', unsafe_allow_html=True)
 
-    od="s-green" if ollama_online else "s-red"
-    os_="Online" if ollama_online else "Offline"
+    gd = "s-green" if gemini_online else "s-red"
+    gs = "Online" if gemini_online else "Offline"
+
     st.markdown(f"""
     <div class="stg-card">
-      <div class="stg-title">🦙 Ollama LLM</div>
+      <div class="stg-title">✨ Gemini AI</div>
       <div class="stg-row"><span class="stg-key">Status</span>
         <span class="stg-val" style="display:flex;align-items:center;gap:7px;">
-          <span class="sdot {od}"></span>{os_}</span></div>
-      <div class="stg-row"><span class="stg-key">Endpoint</span>
-        <span class="stg-val" style="color:#6EE7B7;">{OLLAMA_URL}</span></div>
+          <span class="sdot {gd}"></span>{gs}</span></div>
       <div class="stg-row"><span class="stg-key">Answer model</span>
-        <span class="stg-val" style="color:#A7F3D0;">{OLLAMA_GENERATION_MODEL}</span></div>
+        <span class="stg-val" style="color:#A7F3D0;">{GEMINI_GENERATION_MODEL}</span></div>
       <div class="stg-row"><span class="stg-key">Embedding model</span>
-        <span class="stg-val" style="color:#7DD3FC;">{OLLAMA_EMBEDDING_MODEL}</span></div>
-      <div class="stg-row"><span class="stg-key">Timeout</span>
-        <span class="stg-val">{OLLAMA_TIMEOUT}s</span></div>
+        <span class="stg-val" style="color:#7DD3FC;">{GEMINI_EMBEDDING_MODEL}</span></div>
     </div>""", unsafe_allow_html=True)
+
+
 
     qd="s-green" if qdrant_online else "s-amber"
     qs="Online (localhost:6333)" if qdrant_online else "Offline — in-memory fallback"
@@ -1911,8 +1914,8 @@ else:
             hi="🧠"; hbg="rgba(16,185,129,0.15)"
             ht="DocuMind AI"; hs="Select or upload a document to begin"; hb=""
 
-        od_h="s-green" if ollama_online else "s-red"
-        ol_h="Ollama ready" if ollama_online else "Ollama offline"
+       od_h = "s-green" if gemini_online else "s-red"
+       ol_h = "Gemini ready" if gemini_online else "Gemini unavailable"
         n_src=len(st.session_state.last_sources)
         src_badge=f'<span class="badge bdg-cyan" style="margin-left:8px;">⚡ {n_src} sources</span>'
 
