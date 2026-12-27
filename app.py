@@ -1304,14 +1304,40 @@ def insert_qdrant(name, texts, vectors):
 def search_qdrant(name, q_vector):
     if _qdrant_up():
         try:
-            res=QdrantClient(host="localhost",port=6333).search(collection_name=name,query_vector=q_vector,limit=5)
-            return [r.payload.get("text","") for r in res]
-        except Exception: pass
-    lv=local_vectors.get(name)
-    if not lv or not lv.get("vectors"): return []
-    vecs=np.array(lv["vectors"]); q=np.array(q_vector); eps=1e-8
-    vn=vecs/(np.linalg.norm(vecs,axis=1,keepdims=True)+eps); qn=q/(np.linalg.norm(q)+eps)
-    return [lv["texts"][i] for i in np.argsort(-(vn@qn))[:5]]
+            client_q = QdrantClient(host="localhost", port=6333)
+            res = client_q.search(
+                collection_name=name,
+                query_vector=q_vector,
+                limit=5
+            )
+            return [
+                r.payload.get("text", "")
+                for r in res
+                if r.payload and r.payload.get("text")
+            ]
+        except Exception:
+            pass
+
+    lv = local_vectors.get(name)
+
+    if not lv or not lv.get("vectors"):
+        return []
+
+    vecs = np.array(lv["vectors"])
+    q = np.array(q_vector)
+
+    eps = 1e-8
+    vn = vecs / (np.linalg.norm(vecs, axis=1, keepdims=True) + eps)
+    qn = q / (np.linalg.norm(q) + eps)
+
+    scores = vn @ qn
+    top_indices = np.argsort(-scores)[:5]
+
+    return [
+        lv["texts"][i]
+        for i in top_indices
+        if lv["texts"][i]
+    ]
 
 def get_doc_cache_key(docs):
     content = f"{GEMINI_EMBEDDING_MODEL}\n" + "\n".join(
@@ -1357,6 +1383,14 @@ def run_rag(query, docs):
     except RuntimeError as e:
         return str(e), []
 
+    is_summary = any(
+    word in query.lower()
+    for word in ["summarize", "summary", "overview", "key points"]
+)
+
+if is_summary:
+    retrieved = indexed.get("texts", [])
+else:
     try:
         qemb = compute_embeddings([query])[0]
     except RuntimeError as e:
@@ -1364,9 +1398,15 @@ def run_rag(query, docs):
 
     retrieved = search_qdrant(indexed["collection_name"], qemb)
 
-    # Fallback to the indexed document's own chunks
     if not retrieved:
         retrieved = indexed.get("texts", [])
+
+context = "\n".join(
+    str(item) for item in retrieved if item
+)
+
+# Limit context size to avoid excessively large Gemini requests
+context = context[:30000]
 
     context = "\n".join(
         str(item) for item in retrieved if item
@@ -1380,19 +1420,22 @@ def run_rag(query, docs):
         ), []
 
     prompt = (
-        "You are DocuMind AI, a helpful document assistant. "
-        "Answer the user's question using the supplied document context. "
-        "Be accurate, clear, and concise. "
-        "For questions about skills, technologies, tools, experience, "
-        "education, projects, or qualifications, extract and list every "
-        "relevant item explicitly mentioned in the context. "
-        "Use bullet points when appropriate. "
-        "Do not invent facts. If the context does not contain the answer, "
-        "say so clearly.\n\n"
-        f"Document context:\n{context}\n\n"
-        f"Question: {query}\n\n"
-        "Answer:"
-    )
+    "You are DocuMind AI, an accurate document analysis assistant. "
+    "Answer using only the supplied document context. "
+    "If the user asks to summarize the document, provide an actual summary "
+    "covering its main topic, key points, important details, findings, "
+    "and conclusion. Do not merely introduce the summary. "
+    "If the user asks a specific question, answer it directly. "
+    "For questions about skills, technologies, tools, experience, "
+    "education, projects, or qualifications, list every relevant item "
+    "explicitly mentioned in the context. "
+    "Use clear headings and bullet points where appropriate. "
+    "Never invent facts or repeat generic introductory sentences. "
+    "If the context is insufficient, clearly say so.\n\n"
+    f"Document context:\n{context}\n\n"
+    f"Question: {query}\n\n"
+    "Answer:"
+)
 
     try:
         response = client.models.generate_content(
@@ -1400,7 +1443,7 @@ def run_rag(query, docs):
             contents=prompt,
             config={
                 "temperature": 0.2,
-                "max_output_tokens": 160
+                "max_output_tokens": 1024
             }
         )
 
