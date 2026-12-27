@@ -3,6 +3,7 @@ pytesseract
 Pillow
 python-docx
 pandas
+numpy
 qdrant-client
 requests
 langchain
@@ -11,4 +12,3 @@ pypdf
 google-genai
 langchain-text-splitters
 openpyxl
-requests
