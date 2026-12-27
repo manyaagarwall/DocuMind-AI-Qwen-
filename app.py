@@ -1913,9 +1913,8 @@ else:
         else:
             hi="🧠"; hbg="rgba(16,185,129,0.15)"
             ht="DocuMind AI"; hs="Select or upload a document to begin"; hb=""
-
-       od_h = "s-green" if gemini_online else "s-red"
-       ol_h = "Gemini ready" if gemini_online else "Gemini unavailable"
+        od_h = "s-green" if gemini_online else "s-red"
+        ol_h = "Gemini ready" if gemini_online else "Gemini unavailable"
         n_src=len(st.session_state.last_sources)
         src_badge=f'<span class="badge bdg-cyan" style="margin-left:8px;">⚡ {n_src} sources</span>'
 
